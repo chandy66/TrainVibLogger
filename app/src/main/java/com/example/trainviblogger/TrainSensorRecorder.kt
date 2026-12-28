@@ -17,6 +17,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,11 +70,15 @@ data class TelemetryUiState(
     val gxDps: Float = 0f,
     val gyDps: Float = 0f,
     val gzDps: Float = 0f,
-    // 영점 보정 상태
+    // 영점 보정 상태 (가속도 + 자이로 공통)
     val isZeroed: Boolean = false,
+    val isCalibratingZero: Boolean = false,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
     val offsetZ: Float = 0f,
+    val gyroOffsetXDps: Float = 0f,
+    val gyroOffsetYDps: Float = 0f,
+    val gyroOffsetZDps: Float = 0f,
     // 샘플링 및 저장 정보
     val actualHz: Int = 0,
     val maxSupportedHz: Int = 0,
@@ -115,6 +120,10 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         private const val COMFORT_QUEUE_CAPACITY = 2_000
         private const val SUB_FOLDER_NAME = "TrainVibLogger"
         private const val RAD_TO_DEG = 57.2957795f
+
+        // 0점 리셋 시 버튼 터치 충격 회피(150ms) + 평균 샘플링(500ms)
+        private const val ZERO_SETTLE_DELAY_MS = 150L
+        private const val ZERO_AVERAGE_WINDOW_MS = 500L
     }
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -176,6 +185,19 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var gyroOffsetY = 0f
     @Volatile
     private var gyroOffsetZ = 0f
+
+    // 평균 영점 보정 누적 상태 (sensorThread에서만 접근)
+    private var isCalibratingZero = false
+    private var calibSettleUntilMs = 0L
+    private var calibEndMs = 0L
+    private var calibAccSumX = 0.0
+    private var calibAccSumY = 0.0
+    private var calibAccSumZ = 0.0
+    private var calibAccCount = 0
+    private var calibGyroSumX = 0.0
+    private var calibGyroSumY = 0.0
+    private var calibGyroSumZ = 0.0
+    private var calibGyroCount = 0
 
     private var lastUiUpdateMs = 0L
     private var hzWindowStartNs = 0L
@@ -271,6 +293,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         if (isRecording.get()) return
         if (!isMonitoring.compareAndSet(true, false)) return
 
+        isCalibratingZero = false
+        _uiState.value = _uiState.value.copy(isCalibratingZero = false)
+
         sensorManager.unregisterListener(this)
         try {
             locationManager.removeUpdates(this)
@@ -282,17 +307,58 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     }
 
     /**
-     * 현재 상태의 가속도(X, Y, Z) 및 자이로 바이어스(Roll, Pitch, Yaw)를 0으로 설정
-     * 대기 상태일 때는 표시되는 속도·위치·샘플 수·승차감 지수도 함께 초기화
+     * 가속도(X, Y, Z)와 자이로(Roll, Pitch, Yaw)를 동시에 0점 보정
+     * 버튼 터치 진동이 가라앉은 뒤(150ms) 약 0.5초간 평균값으로 정밀 영점 설정
      */
     fun resetCurrentToZero() {
-        zeroOffsetX = latestRawAx
-        zeroOffsetY = latestRawAy
-        zeroOffsetZ = latestRawAz
+        if (_uiState.value.isCalibratingZero) return
 
-        gyroOffsetX = latestRawGx
-        gyroOffsetY = latestRawGy
-        gyroOffsetZ = latestRawGz
+        ensureSensorThread()
+        val handler = sensorHandler ?: return
+
+        _uiState.value = _uiState.value.copy(isCalibratingZero = true)
+
+        handler.post {
+            val now = SystemClock.elapsedRealtime()
+            isCalibratingZero = true
+            calibSettleUntilMs = now + ZERO_SETTLE_DELAY_MS
+            calibEndMs = calibSettleUntilMs + ZERO_AVERAGE_WINDOW_MS
+            calibAccSumX = 0.0
+            calibAccSumY = 0.0
+            calibAccSumZ = 0.0
+            calibAccCount = 0
+            calibGyroSumX = 0.0
+            calibGyroSumY = 0.0
+            calibGyroSumZ = 0.0
+            calibGyroCount = 0
+        }
+
+        // 센서 이벤트가 지연되더라도 최대 0.8초 내에 반드시 보정 완료
+        handler.postDelayed(
+            {
+                if (isCalibratingZero) {
+                    finishZeroCalibrationOnSensorThread()
+                }
+            },
+            ZERO_SETTLE_DELAY_MS + ZERO_AVERAGE_WINDOW_MS + 150L
+        )
+    }
+
+    private fun finishZeroCalibrationOnSensorThread() {
+        if (!isCalibratingZero) return
+        isCalibratingZero = false
+
+        zeroOffsetX = if (calibAccCount > 0) (calibAccSumX / calibAccCount).toFloat() else latestRawAx
+        zeroOffsetY = if (calibAccCount > 0) (calibAccSumY / calibAccCount).toFloat() else latestRawAy
+        zeroOffsetZ = if (calibAccCount > 0) (calibAccSumZ / calibAccCount).toFloat() else latestRawAz
+
+        gyroOffsetX = if (calibGyroCount > 0) (calibGyroSumX / calibGyroCount).toFloat() else latestRawGx
+        gyroOffsetY = if (calibGyroCount > 0) (calibGyroSumY / calibGyroCount).toFloat() else latestRawGy
+        gyroOffsetZ = if (calibGyroCount > 0) (calibGyroSumZ / calibGyroCount).toFloat() else latestRawGz
+
+        val gyroOffXDps = gyroOffsetX * RAD_TO_DEG
+        val gyroOffYDps = gyroOffsetY * RAD_TO_DEG
+        val gyroOffZDps = gyroOffsetZ * RAD_TO_DEG
 
         if (!isRecording.get()) {
             latestGps = GpsSnapshot()
@@ -317,9 +383,13 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 gyDps = 0f,
                 gzDps = 0f,
                 isZeroed = true,
+                isCalibratingZero = false,
                 offsetX = zeroOffsetX,
                 offsetY = zeroOffsetY,
                 offsetZ = zeroOffsetZ,
+                gyroOffsetXDps = gyroOffXDps,
+                gyroOffsetYDps = gyroOffYDps,
+                gyroOffsetZDps = gyroOffZDps,
                 actualHz = 0,
                 totalSamples = 0L,
                 droppedSamples = 0L,
@@ -343,9 +413,13 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 gyDps = 0f,
                 gzDps = 0f,
                 isZeroed = true,
+                isCalibratingZero = false,
                 offsetX = zeroOffsetX,
                 offsetY = zeroOffsetY,
-                offsetZ = zeroOffsetZ
+                offsetZ = zeroOffsetZ,
+                gyroOffsetXDps = gyroOffXDps,
+                gyroOffsetYDps = gyroOffYDps,
+                gyroOffsetZDps = gyroOffZDps
             )
         }
     }
@@ -508,9 +582,25 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         when (event.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> {
                 // 열차 좌표계 매핑: X(전후 Roll)=+devY, Y(좌우 Pitch)=-devX, Z(상하 Yaw)=+devZ
-                latestRawGx = event.values[1]
-                latestRawGy = -event.values[0]
-                latestRawGz = event.values[2]
+                val rawGx = event.values[1]
+                val rawGy = -event.values[0]
+                val rawGz = event.values[2]
+                latestRawGx = rawGx
+                latestRawGy = rawGy
+                latestRawGz = rawGz
+
+                if (isCalibratingZero) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= calibSettleUntilMs) {
+                        calibGyroSumX += rawGx
+                        calibGyroSumY += rawGy
+                        calibGyroSumZ += rawGz
+                        calibGyroCount++
+                    }
+                    if (now >= calibEndMs) {
+                        finishZeroCalibrationOnSensorThread()
+                    }
+                }
                 return
             }
             Sensor.TYPE_ACCELEROMETER -> {
@@ -522,13 +612,30 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 latestRawAy = rawAy
                 latestRawAz = rawAz
 
+                if (isCalibratingZero) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= calibSettleUntilMs) {
+                        calibAccSumX += rawAx
+                        calibAccSumY += rawAy
+                        calibAccSumZ += rawAz
+                        calibAccCount++
+                    }
+                    if (now >= calibEndMs) {
+                        finishZeroCalibrationOnSensorThread()
+                    }
+                }
+
                 val ax = rawAx - zeroOffsetX
                 val ay = rawAy - zeroOffsetY
                 val az = rawAz - zeroOffsetZ
 
-                val gxRads = latestRawGx - gyroOffsetX
-                val gyRads = latestRawGy - gyroOffsetY
-                val gzRads = latestRawGz - gyroOffsetZ
+                val rawGx = latestRawGx
+                val rawGy = latestRawGy
+                val rawGz = latestRawGz
+
+                val gxRads = rawGx - gyroOffsetX
+                val gyRads = rawGy - gyroOffsetY
+                val gzRads = rawGz - gyroOffsetZ
 
                 val gxDps = gxRads * RAD_TO_DEG
                 val gyDps = gyRads * RAD_TO_DEG
@@ -558,7 +665,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                     }
                     val millis = (epochMs % 1000L).toInt()
 
-                    val line = StringBuilder(300)
+                    val line = StringBuilder(340)
                         .append(epochMs).append(',')
                         .append(cachedSecString).append('.')
                         .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
@@ -575,6 +682,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                         .append(gxRads).append(',')
                         .append(gyRads).append(',')
                         .append(gzRads).append(',')
+                        .append(rawGx).append(',')
+                        .append(rawGy).append(',')
+                        .append(rawGz).append(',')
                         .append(gxDps).append(',')
                         .append(gyDps).append(',')
                         .append(gzDps).append(',')
@@ -675,7 +785,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeRawLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
             writer.write(
-                "epoch_ms,datetime,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
+                "epoch_ms,datetime,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
             )
             var linesSinceFlush = 0
             while (isRecording.get() || logQueue.isNotEmpty()) {

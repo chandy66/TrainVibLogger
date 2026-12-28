@@ -21,13 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -37,7 +34,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
@@ -159,207 +155,6 @@ fun ForwardDirectionBanner() {
                     headLength = 15f
                 )
             }
-        }
-    }
-}
-
-@Composable
-fun MeasurementDirectionCard(ax: Float, ay: Float, az: Float) {
-    val axisXColor = Color(0xFF1565C0) // +X 전후 (파랑)
-    val axisYColor = Color(0xFF2E7D32) // +Y 좌우 (초록)
-    val axisZColor = Color(0xFFEF6C00) // +Z 상하 (주황)
-    val vectorColor = Color(0xFFD32F2F) // 실시간 수평 가속도 벡터 (빨강)
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "측정 방향 화살표 (열차 좌표계)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "풀스케일 ±2.0 m/s²",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // 상단 +X 진행방향 라벨
-            Text(
-                text = "▲ +X 전후 (열차 진행방향)",
-                color = axisXColor,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // 중앙 3축 화살표 다이어그램 + 좌/우 라벨
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "◀ +Y\n좌측",
-                    color = axisYColor,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.width(56.dp)
-                )
-
-                Canvas(
-                    modifier = Modifier
-                        .size(168.dp)
-                        .padding(4.dp)
-                ) {
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    val radius = size.minDimension / 2f - 8f
-                    val center = Offset(cx, cy)
-
-                    // 기준 동심원 (1.0 m/s², 2.0 m/s²)
-                    drawCircle(
-                        color = Color(0xFFB0BEC5),
-                        radius = radius,
-                        center = center,
-                        style = Stroke(width = 2.5f)
-                    )
-                    drawCircle(
-                        color = Color(0xFFCFD8DC),
-                        radius = radius * 0.5f,
-                        center = center,
-                        style = Stroke(
-                            width = 2f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                        )
-                    )
-
-                    // 음의 축 보조선 (-X 후방, -Y 우측)
-                    drawLine(
-                        color = Color(0xFF90A4AE),
-                        start = center,
-                        end = Offset(cx, cy + radius),
-                        strokeWidth = 3f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                    )
-                    drawLine(
-                        color = Color(0xFF90A4AE),
-                        start = center,
-                        end = Offset(cx + radius, cy),
-                        strokeWidth = 3f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                    )
-
-                    // +X 전후(진행방향) 화살표 (위쪽)
-                    drawArrow(
-                        start = center,
-                        end = Offset(cx, cy - radius),
-                        color = axisXColor,
-                        strokeWidth = 7f,
-                        headLength = 24f
-                    )
-
-                    // +Y 좌우(좌측) 화살표 (왼쪽)
-                    drawArrow(
-                        start = center,
-                        end = Offset(cx - radius, cy),
-                        color = axisYColor,
-                        strokeWidth = 6f,
-                        headLength = 20f
-                    )
-
-                    // +Z 상하(화면 위 방향) 기호 (⊙)
-                    drawCircle(
-                        color = Color.White,
-                        radius = 12f,
-                        center = center
-                    )
-                    drawCircle(
-                        color = axisZColor,
-                        radius = 12f,
-                        center = center,
-                        style = Stroke(width = 3.5f)
-                    )
-                    drawCircle(
-                        color = axisZColor,
-                        radius = 4f,
-                        center = center
-                    )
-
-                    // 실시간 수평 가속도 벡터 (X: 위/아래, Y: 왼/오른쪽, ±2.0 m/s² 기준)
-                    val maxAccel = 2.0f
-                    val mag = hypot(ax.toDouble(), ay.toDouble()).toFloat()
-                    if (mag > 0.05f) {
-                        val scale = (mag / maxAccel).coerceAtMost(1.0f)
-                        val vx = -(ay / mag) * scale * radius
-                        val vy = -(ax / mag) * scale * radius
-                        val tip = Offset(cx + vx, cy + vy)
-                        if (scale * radius > 16f) {
-                            drawArrow(
-                                start = center,
-                                end = tip,
-                                color = vectorColor,
-                                strokeWidth = 5f,
-                                headLength = 16f
-                            )
-                        } else {
-                            drawLine(
-                                color = vectorColor,
-                                start = center,
-                                end = tip,
-                                strokeWidth = 5f,
-                                cap = StrokeCap.Round
-                            )
-                            drawCircle(
-                                color = vectorColor,
-                                radius = 7f,
-                                center = tip
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = "-Y ▶\n우측",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.width(56.dp)
-                )
-            }
-
-            // 하단 -X 후방 라벨
-            Text(
-                text = "▼ -X (후방)",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "⊙ +Z 상하(화면 위): %+.3f m/s²   |   실시간 빨간 화살표: 수평 가속도 방향",
-                    az
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -496,19 +291,128 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
 
             FilledTonalButton(
                 onClick = { recorder.resetCurrentToZero() },
+                enabled = !state.isCalibratingZero,
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp)
             ) {
                 Text(
-                    text = "0점 리셋",
+                    text = if (state.isCalibratingZero) "보정 중..." else "0점 리셋",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        // 3. EN 12299 승차감 지수 (N_MV) 카드
+        // 3. [1순위] GPS 속도 및 위치 정보 카드
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("GPS 열차 속도 · 위치 정보", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = if (state.hasGpsFix) "수신 양호 (${state.gpsTimeText})" else "GPS 대기 중",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.hasGpsFix)
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Text(
+                    text = String.format(Locale.US, "%.1f km/h", state.speedKmh),
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                if (state.hasGpsFix) {
+                    Text(
+                        text = String.format(Locale.US, "위도(Lat): %.6f°   경도(Lon): %.6f°", state.lat, state.lon),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    val altText = if (state.hasAltitude)
+                        String.format(Locale.US, "%.1f m", state.altitudeM)
+                    else
+                        "--"
+                    val bearingText = if (state.bearingDeg >= 0f)
+                        String.format(Locale.US, "%.1f°", state.bearingDeg)
+                    else
+                        "--"
+                    val accText = if (state.gpsAccuracyM >= 0f)
+                        String.format(Locale.US, "±%.1f m", state.gpsAccuracyM)
+                    else
+                        "--"
+                    Text(
+                        text = "고도: $altText   |   방위각: $bearingText   |   정확도: $accText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "위도 / 경도 / 고도: GPS 신호 수신 대기 중",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 4. [2순위] 3축 가속도 카드 (열차 표준 좌표계: X=전후, Y=좌우, Z=상하)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("3축 가속도 (m/s²)", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = when {
+                            state.isCalibratingZero -> "영점 보정 중..."
+                            state.isZeroed -> "영점 보정 적용됨"
+                            else -> "원본 값 (미보정)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isZeroed || state.isCalibratingZero)
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(String.format(Locale.US, "X (전후·종): %+.4f", state.ax), fontSize = 17.sp)
+                Text(String.format(Locale.US, "Y (좌우·횡): %+.4f", state.ay), fontSize = 17.sp)
+                Text(String.format(Locale.US, "Z (상하·수직): %+.4f", state.az), fontSize = 17.sp)
+                if (state.isZeroed) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "가속도 오프셋: X=%+.3f, Y=%+.3f, Z=%+.3f",
+                            state.offsetX, state.offsetY, state.offsetZ
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 5. [3순위] EN 12299 승차감 지수 (N_MV) 카드
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -612,114 +516,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
             }
         }
 
-        // 4. 측정 방향 3축 화살표 및 실시간 수평 가속도 벡터 카드
-        MeasurementDirectionCard(ax = state.ax, ay = state.ay, az = state.az)
-
-        // 5. GPS 속도 및 위치 정보 카드
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("GPS 열차 속도 · 위치 정보", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = if (state.hasGpsFix) "수신 양호 (${state.gpsTimeText})" else "GPS 대기 중",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.hasGpsFix)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Text(
-                    text = String.format(Locale.US, "%.1f km/h", state.speedKmh),
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-                if (state.hasGpsFix) {
-                    Text(
-                        text = String.format(Locale.US, "위도(Lat): %.6f°   경도(Lon): %.6f°", state.lat, state.lon),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    val altText = if (state.hasAltitude)
-                        String.format(Locale.US, "%.1f m", state.altitudeM)
-                    else
-                        "--"
-                    val bearingText = if (state.bearingDeg >= 0f)
-                        String.format(Locale.US, "%.1f°", state.bearingDeg)
-                    else
-                        "--"
-                    val accText = if (state.gpsAccuracyM >= 0f)
-                        String.format(Locale.US, "±%.1f m", state.gpsAccuracyM)
-                    else
-                        "--"
-                    Text(
-                        text = "고도: $altText   |   방위각: $bearingText   |   정확도: $accText",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "위도 / 경도 / 고도: GPS 신호 수신 대기 중",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // 6. 3축 가속도 카드 (열차 표준 좌표계: X=전후, Y=좌우, Z=상하)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("3축 가속도 (m/s²)", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = if (state.isZeroed) "영점 보정 적용됨" else "원본 값 (미보정)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.isZeroed)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(String.format(Locale.US, "X (전후·종): %+.4f", state.ax), fontSize = 17.sp)
-                Text(String.format(Locale.US, "Y (좌우·횡): %+.4f", state.ay), fontSize = 17.sp)
-                Text(String.format(Locale.US, "Z (상하·수직): %+.4f", state.az), fontSize = 17.sp)
-                if (state.isZeroed) {
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "가속도 오프셋: X=%+.3f, Y=%+.3f, Z=%+.3f",
-                            state.offsetX, state.offsetY, state.offsetZ
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // 7. 3축 자이로센서 각속도 카드
+        // 6. [4순위] 3축 자이로센서 각속도 카드
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -732,18 +529,34 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 ) {
                     Text("3축 자이로 각속도 (°/s)", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        text = if (state.hasGyroscope)
-                            "최대 ${state.gyroMaxSupportedHz} Hz"
-                        else
-                            "자이로 센서 미지원",
+                        text = when {
+                            !state.hasGyroscope -> "자이로 센서 미지원"
+                            state.isCalibratingZero -> "영점 보정 중..."
+                            state.isZeroed -> "영점 보정 적용됨 · 최대 ${state.gyroMaxSupportedHz} Hz"
+                            else -> "원본 값 · 최대 ${state.gyroMaxSupportedHz} Hz"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (state.hasGyroscope && (state.isZeroed || state.isCalibratingZero))
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (state.hasGyroscope) {
                     Text(String.format(Locale.US, "X (Roll · 전후축 회전): %+.2f °/s", state.gxDps), fontSize = 16.sp)
                     Text(String.format(Locale.US, "Y (Pitch · 좌우축 회전): %+.2f °/s", state.gyDps), fontSize = 16.sp)
                     Text(String.format(Locale.US, "Z (Yaw · 상하축 회전): %+.2f °/s", state.gzDps), fontSize = 16.sp)
+                    if (state.isZeroed) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "자이로 오프셋: X=%+.3f, Y=%+.3f, Z=%+.3f °/s",
+                                state.gyroOffsetXDps, state.gyroOffsetYDps, state.gyroOffsetZDps
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
                     Text(
                         text = "이 단말기에는 하드웨어 자이로센서가 없습니다.",
@@ -754,7 +567,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
             }
         }
 
-        // 8. 샘플링 상태 및 데이터 폴더 위치 카드
+        // 7. 샘플링 상태 및 데이터 폴더 위치 카드
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),

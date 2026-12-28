@@ -34,6 +34,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
 
 data class GpsSnapshot(
     val speedMps: Float = 0f,
@@ -62,17 +63,30 @@ data class TelemetryUiState(
     val recordingStartTimeText: String = "",
     val recordingStartMs: Long = 0L,
     val dataFolderDisplay: String = "",
-    val savedFileName: String = ""
+    val savedFileName: String = "",
+    val savedComfortFileName: String = "",
+    // EN 12299 승차감 지표
+    val en12299Blocks: Int = 0,
+    val nmvCum: Double = 0.0,
+    val nmv5s: Double = 0.0,
+    val ccX: Double = 0.0,
+    val ccY: Double = 0.0,
+    val ccZ: Double = 0.0,
+    val p95X: Double = 0.0,
+    val p95Y: Double = 0.0,
+    val p95Z: Double = 0.0,
+    val comfortGrade: En12299Grade = En12299Grade.WAITING
 )
 
 class TrainSensorRecorder(private val context: Context) : SensorEventListener, LocationListener {
 
     companion object {
-        private const val TARGET_HZ = 500
-        private const val SAMPLING_PERIOD_US = 1_000_000 / TARGET_HZ // 2000 us
+        private const val TARGET_HZ = 400
+        private const val SAMPLING_PERIOD_US = 1_000_000 / TARGET_HZ // 2500 us
         private const val PREVIEW_PERIOD_US = 20_000                 // 대기 시 50Hz 미리보기
         private const val UI_UPDATE_INTERVAL_MS = 100L               // UI는 10Hz로 갱신
         private const val QUEUE_CAPACITY = 50_000
+        private const val COMFORT_QUEUE_CAPACITY = 2_000
         private const val SUB_FOLDER_NAME = "TrainVibLogger"
     }
 
@@ -85,13 +99,21 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
     private var writerThread: Thread? = null
+    private var comfortWriterThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val isMonitoring = AtomicBoolean(false)
     private val isRecording = AtomicBoolean(false)
     private val logQueue = ArrayBlockingQueue<String>(QUEUE_CAPACITY)
+    private val comfortLogQueue = ArrayBlockingQueue<String>(COMFORT_QUEUE_CAPACITY)
     private val totalSamples = AtomicLong(0L)
     private val droppedSamples = AtomicLong(0L)
+
+    // 단말기 최대 지원 주파수와 400Hz 중 작은 값으로 EN 12299 필터 설계
+    private val maxSupportedHz = computeMaxSupportedHz()
+    private val effectiveFilterFs: Double =
+        if (maxSupportedHz in 100 until TARGET_HZ) maxSupportedHz.toDouble() else TARGET_HZ.toDouble()
+    private val en12299Processor = En12299Processor(effectiveFilterFs)
 
     @Volatile
     private var latestGps = GpsSnapshot()
@@ -115,14 +137,14 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var hzWindowCount = 0
     private var currentActualHz = 0
 
-    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 500Hz 성능 유지)
+    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
     private val csvSecFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
     private var lastFormattedSec = -1L
     private var cachedSecString = ""
 
     private val _uiState = MutableStateFlow(
         TelemetryUiState(
-            maxSupportedHz = computeMaxSupportedHz(),
+            maxSupportedHz = maxSupportedHz,
             dataFolderDisplay = getDefaultFolderDisplayPath()
         )
     )
@@ -151,7 +173,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private fun ensureSensorThread() {
         if (sensorThread == null || sensorThread?.isAlive == false) {
-            sensorThread = HandlerThread("Accel500HzThread").apply {
+            sensorThread = HandlerThread("Accel400HzThread").apply {
                 priority = Thread.MAX_PRIORITY
                 start()
             }
@@ -159,9 +181,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         }
     }
 
-    /**
-     * 측정 시작 전에도 실시간 3축 가속도 및 GPS 속도를 화면에 표시 (리셋 기준값 확보)
-     */
     @SuppressLint("MissingPermission")
     fun startMonitoring() {
         if (accelerometer == null) return
@@ -189,9 +208,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         }
     }
 
-    /**
-     * 앱이 백그라운드로 이동 시, 녹화 중이 아닐 때만 센서 해제
-     */
     fun stopMonitoring() {
         if (isRecording.get()) return
         if (!isMonitoring.compareAndSet(true, false)) return
@@ -205,7 +221,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     /**
      * 현재 상태의 가속도(X, Y, Z) 값을 0으로 맞추는 영점 리셋
-     * 대기 상태일 때는 표시되는 속도 및 샘플 수 등도 함께 0으로 초기화
+     * 대기 상태일 때는 표시되는 속도·샘플 수·승차감 지수도 함께 초기화
      */
     fun resetCurrentToZero() {
         zeroOffsetX = latestRawAx
@@ -217,6 +233,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             totalSamples.set(0L)
             droppedSamples.set(0L)
             currentActualHz = 0
+            en12299Processor.reset()
             _uiState.value = _uiState.value.copy(
                 speedKmh = 0f,
                 gpsAccuracyM = -1f,
@@ -229,7 +246,17 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 offsetZ = zeroOffsetZ,
                 actualHz = 0,
                 totalSamples = 0L,
-                droppedSamples = 0L
+                droppedSamples = 0L,
+                en12299Blocks = 0,
+                nmvCum = 0.0,
+                nmv5s = 0.0,
+                ccX = 0.0,
+                ccY = 0.0,
+                ccZ = 0.0,
+                p95X = 0.0,
+                p95Y = 0.0,
+                p95Z = 0.0,
+                comfortGrade = En12299Grade.WAITING
             )
         } else {
             _uiState.value = _uiState.value.copy(
@@ -264,7 +291,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             }
         }
 
-        // Android 9 이하 또는 MediaStore 실패 시 앱 전용 Documents 폴더에 저장
         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
         val outDir = File(baseDir, SUB_FOLDER_NAME)
         outDir.mkdirs()
@@ -279,17 +305,21 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         totalSamples.set(0L)
         droppedSamples.set(0L)
         logQueue.clear()
+        comfortLogQueue.clear()
         hzWindowStartNs = 0L
         hzWindowCount = 0
         currentActualHz = 0
         lastUiUpdateMs = 0L
+        en12299Processor.reset()
 
         val nowMs = System.currentTimeMillis()
         val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val displayStartTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(nowMs))
-        val fileName = "train_500hz_$fileTimestamp.csv"
+        val rawFileName = "train_400hz_$fileTimestamp.csv"
+        val comfortFileName = "train_en12299_$fileTimestamp.csv"
 
-        val (outputStream, folderDisplay) = openCsvOutputStream(fileName)
+        val (rawStream, folderDisplay) = openCsvOutputStream(rawFileName)
+        val (comfortStream, _) = openCsvOutputStream(comfortFileName)
 
         isRecording.set(true)
         isMonitoring.set(true)
@@ -300,12 +330,15 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         ).apply { acquire(4 * 60 * 60 * 1000L) }
 
         writerThread = Thread({
-            writeLoop(outputStream)
+            writeRawLoop(rawStream)
         }, "CsvWriterThread").apply { start() }
+
+        comfortWriterThread = Thread({
+            writeComfortLoop(comfortStream)
+        }, "ComfortCsvWriterThread").apply { start() }
 
         ensureSensorThread()
 
-        // 500Hz(2000us)로 가속도계 재등록
         sensorManager.unregisterListener(this)
         sensorManager.registerListener(
             this,
@@ -331,24 +364,44 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             recordingStartTimeText = displayStartTime,
             recordingStartMs = nowMs,
             dataFolderDisplay = folderDisplay,
-            savedFileName = fileName,
+            savedFileName = rawFileName,
+            savedComfortFileName = comfortFileName,
             totalSamples = 0L,
-            droppedSamples = 0L
+            droppedSamples = 0L,
+            en12299Blocks = 0,
+            nmvCum = 0.0,
+            nmv5s = 0.0,
+            ccX = 0.0,
+            ccY = 0.0,
+            ccZ = 0.0,
+            p95X = 0.0,
+            p95Y = 0.0,
+            p95Z = 0.0,
+            comfortGrade = En12299Grade.WAITING
         )
     }
 
     fun stopRecording() {
         if (!isRecording.compareAndSet(true, false)) return
 
+        // 5초 미만이지만 1초 이상 측정 후 중지한 경우에도 최종 EN 12299 참고치 반영
+        val finalSummary = en12299Processor.flushIfNoBlocksYet(minSamples = 200)
+        if (finalSummary != null && _uiState.value.en12299Blocks == 0) {
+            enqueueComfortRow(finalSummary, System.currentTimeMillis(), latestGps.speedKmh)
+            applyComfortSummaryToUi(finalSummary)
+        }
+
         writerThread?.join(3000L)
         writerThread = null
+
+        comfortWriterThread?.join(3000L)
+        comfortWriterThread = null
 
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
 
         _uiState.value = _uiState.value.copy(isRecording = false)
 
-        // 녹화 종료 후 미리보기(50Hz) 모드로 전환
         if (isMonitoring.get() && accelerometer != null) {
             sensorManager.unregisterListener(this)
             sensorManager.registerListener(
@@ -364,6 +417,34 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     fun release() {
         stopRecording()
         stopMonitoring()
+    }
+
+    private fun applyComfortSummaryToUi(s: En12299BlockSummary) {
+        _uiState.value = _uiState.value.copy(
+            en12299Blocks = s.blockIndex,
+            nmvCum = s.nmvCum,
+            nmv5s = s.nmv5s,
+            ccX = s.ccX,
+            ccY = s.ccY,
+            ccZ = s.ccZ,
+            p95X = s.p95X,
+            p95Y = s.p95Y,
+            p95Z = s.p95Z,
+            comfortGrade = s.grade
+        )
+    }
+
+    private fun enqueueComfortRow(s: En12299BlockSummary, epochMs: Long, speedKmh: Float) {
+        val dt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(epochMs))
+        val row = String.format(
+            Locale.US,
+            "%d,%s,%.2f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%s",
+            s.blockIndex, dt, speedKmh,
+            s.ccX, s.ccY, s.ccZ,
+            s.p95X, s.p95Y, s.p95Z,
+            s.nmv5s, s.nmvCum, s.grade.labelEn
+        )
+        comfortLogQueue.offer(row)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -385,6 +466,19 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         val gps = latestGps
 
         if (isRecording.get()) {
+            // EN 12299 실시간 주파수 가중 필터(Wd, Wb) 및 5초 RMS/N_MV 처리
+            val (weighted, completedBlock) = en12299Processor.processSample(
+                rawAx.toDouble(),
+                rawAy.toDouble(),
+                rawAz.toDouble(),
+                sensorNs
+            )
+
+            if (completedBlock != null) {
+                enqueueComfortRow(completedBlock, epochMs, gps.speedKmh)
+                applyComfortSummaryToUi(completedBlock)
+            }
+
             val sec = epochMs / 1000L
             if (sec != lastFormattedSec) {
                 lastFormattedSec = sec
@@ -392,7 +486,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             }
             val millis = (epochMs % 1000L).toInt()
 
-            val line = StringBuilder(180)
+            val line = StringBuilder(220)
                 .append(epochMs).append(',')
                 .append(cachedSecString).append('.')
                 .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
@@ -403,6 +497,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 .append(rawAx).append(',')
                 .append(rawAy).append(',')
                 .append(rawAz).append(',')
+                .append(weighted.wx.toFloat()).append(',')
+                .append(weighted.wy.toFloat()).append(',')
+                .append(weighted.wz.toFloat()).append(',')
                 .append(gps.speedKmh).append(',')
                 .append(gps.speedMps).append(',')
                 .append(gps.lat).append(',')
@@ -442,7 +539,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 )
             }
         } else {
-            // 대기 중 실시간 미리보기 UI 갱신
             if (epochMs - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
                 lastUiUpdateMs = epochMs
                 _uiState.value = _uiState.value.copy(
@@ -470,10 +566,10 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun writeLoop(outputStream: OutputStream) {
+    private fun writeRawLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
             writer.write(
-                "epoch_ms,datetime,sensor_ns,ax_mps2,ay_mps2,az_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,speed_kmh,speed_mps,lat,lon,gps_acc_m,gps_time_ms\n"
+                "epoch_ms,datetime,sensor_ns,ax_mps2,ay_mps2,az_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,speed_kmh,speed_mps,lat,lon,gps_acc_m,gps_time_ms\n"
             )
             var linesSinceFlush = 0
             while (isRecording.get() || logQueue.isNotEmpty()) {
@@ -481,10 +577,25 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 writer.write(line)
                 writer.newLine()
                 linesSinceFlush++
-                if (linesSinceFlush >= 500) {
+                if (linesSinceFlush >= 400) {
                     writer.flush()
                     linesSinceFlush = 0
                 }
+            }
+            writer.flush()
+        }
+    }
+
+    private fun writeComfortLoop(outputStream: OutputStream) {
+        BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 16 * 1024).use { writer ->
+            writer.write(
+                "block_idx,datetime,speed_kmh,cc_x_wd,cc_y_wd,cc_z_wb,p95_x_wd,p95_y_wd,p95_z_wb,nmv_5s,nmv_cum,grade\n"
+            )
+            while (isRecording.get() || comfortLogQueue.isNotEmpty()) {
+                val line = comfortLogQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                writer.write(line)
+                writer.newLine()
+                writer.flush()
             }
             writer.flush()
         }

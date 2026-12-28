@@ -245,7 +245,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                     )
                 } else {
                     Text(
-                        text = "측정 대기 중 (400Hz · 가속도/자이로/GPS · EN 12299)",
+                        text = "측정 대기 중 (200Hz · 가속도/자이로/GPS · EN 12299)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -283,7 +283,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 )
             ) {
                 Text(
-                    text = if (state.isRecording) "측정 중지 · 저장" else "400Hz 측정 시작",
+                    text = if (state.isRecording) "측정 중지 · 저장" else "200Hz 측정 시작",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -592,7 +592,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
 
                 if (state.savedFileName.isNotEmpty()) {
                     Text(
-                        text = "원본 400Hz 파일: ${state.savedFileName}",
+                        text = "원본 200Hz 파일: ${state.savedFileName}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold
                     )

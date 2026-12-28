@@ -131,7 +131,7 @@ private class CascadedFilter(private val sections: List<BiquadSection>) {
  * - Y축 (좌우·횡방향): Wd 주파수 가중 필터
  * - Z축 (상하·수직방향): Wb 주파수 가중 필터
  */
-class En12299Processor(samplingRateHz: Double = 400.0) {
+class En12299Processor(samplingRateHz: Double = 200.0) {
 
     companion object {
         const val STANDARD_BLOCK_DURATION_NS = 5_000_000_000L // 5초

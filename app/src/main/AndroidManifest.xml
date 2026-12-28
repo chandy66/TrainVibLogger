@@ -4,7 +4,7 @@
     <!-- 200Hz 초과 고속 센서 샘플링 필수 권한 (Android 12+) -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
-    <!-- GPS 속도 측정용 위치 권한 -->
+    <!-- GPS 속도 및 위치 측정용 권한 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 

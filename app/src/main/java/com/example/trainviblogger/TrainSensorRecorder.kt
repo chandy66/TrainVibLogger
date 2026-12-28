@@ -34,30 +34,50 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.min
 
 data class GpsSnapshot(
+    val hasFix: Boolean = false,
     val speedMps: Float = 0f,
     val speedKmh: Float = 0f,
     val lat: Double = 0.0,
     val lon: Double = 0.0,
+    val altitudeM: Double = 0.0,
+    val hasAltitude: Boolean = false,
+    val bearingDeg: Float = -1f,
     val accuracyM: Float = -1f,
     val gpsTimeMs: Long = 0L
 )
 
 data class TelemetryUiState(
     val isRecording: Boolean = false,
+    // GPS 속도 및 위치 정보
+    val hasGpsFix: Boolean = false,
     val speedKmh: Float = 0f,
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val altitudeM: Double = 0.0,
+    val hasAltitude: Boolean = false,
+    val bearingDeg: Float = -1f,
     val gpsAccuracyM: Float = -1f,
+    val gpsTimeText: String = "",
+    // 3축 가속도 (열차 좌표계: X=전후, Y=좌우, Z=상하, m/s^2)
     val ax: Float = 0f,
     val ay: Float = 0f,
     val az: Float = 0f,
+    // 3축 자이로 각속도 (열차 좌표계: X=Roll 전후축, Y=Pitch 좌우축, Z=Yaw 상하축, deg/s)
+    val hasGyroscope: Boolean = false,
+    val gxDps: Float = 0f,
+    val gyDps: Float = 0f,
+    val gzDps: Float = 0f,
+    // 영점 보정 상태
     val isZeroed: Boolean = false,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
     val offsetZ: Float = 0f,
+    // 샘플링 및 저장 정보
     val actualHz: Int = 0,
     val maxSupportedHz: Int = 0,
+    val gyroMaxSupportedHz: Int = 0,
     val totalSamples: Long = 0L,
     val droppedSamples: Long = 0L,
     val recordingStartTimeText: String = "",
@@ -78,6 +98,12 @@ data class TelemetryUiState(
     val comfortGrade: En12299Grade = En12299Grade.WAITING
 )
 
+/**
+ * 열차 표준 좌표계 매핑 (스마트폰을 화면 위·상단이 진행방향을 향하게 평평히 거치 기준):
+ * - X축 (전후·종방향, Roll축)  = 스마트폰 Y축 (+values[1])
+ * - Y축 (좌우·횡방향, Pitch축) = 스마트폰 -X축 (-values[0])  [오른손 좌표계 유지]
+ * - Z축 (상하·수직방향, Yaw축) = 스마트폰 Z축 (+values[2])
+ */
 class TrainSensorRecorder(private val context: Context) : SensorEventListener, LocationListener {
 
     companion object {
@@ -88,6 +114,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         private const val QUEUE_CAPACITY = 50_000
         private const val COMFORT_QUEUE_CAPACITY = 2_000
         private const val SUB_FOLDER_NAME = "TrainVibLogger"
+        private const val RAD_TO_DEG = 57.2957795f
     }
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -95,6 +122,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
 
     private val accelerometer: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val gyroscope: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
@@ -109,8 +137,8 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private val totalSamples = AtomicLong(0L)
     private val droppedSamples = AtomicLong(0L)
 
-    // 단말기 최대 지원 주파수와 400Hz 중 작은 값으로 EN 12299 필터 설계
-    private val maxSupportedHz = computeMaxSupportedHz()
+    private val maxSupportedHz = computeMaxSupportedHz(accelerometer)
+    private val gyroMaxSupportedHz = computeMaxSupportedHz(gyroscope)
     private val effectiveFilterFs: Double =
         if (maxSupportedHz in 100 until TARGET_HZ) maxSupportedHz.toDouble() else TARGET_HZ.toDouble()
     private val en12299Processor = En12299Processor(effectiveFilterFs)
@@ -118,6 +146,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     @Volatile
     private var latestGps = GpsSnapshot()
 
+    // 최신 원본 가속도 (열차 좌표계 X=전후, Y=좌우, Z=상하, m/s^2)
     @Volatile
     private var latestRawAx = 0f
     @Volatile
@@ -125,12 +154,28 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     @Volatile
     private var latestRawAz = 0f
 
+    // 최신 원본 자이로 각속도 (열차 좌표계 X=Roll, Y=Pitch, Z=Yaw, rad/s)
+    @Volatile
+    private var latestRawGx = 0f
+    @Volatile
+    private var latestRawGy = 0f
+    @Volatile
+    private var latestRawGz = 0f
+
+    // 영점 리셋 오프셋 (가속도 + 자이로 바이어스)
     @Volatile
     private var zeroOffsetX = 0f
     @Volatile
     private var zeroOffsetY = 0f
     @Volatile
     private var zeroOffsetZ = 0f
+
+    @Volatile
+    private var gyroOffsetX = 0f
+    @Volatile
+    private var gyroOffsetY = 0f
+    @Volatile
+    private var gyroOffsetZ = 0f
 
     private var lastUiUpdateMs = 0L
     private var hzWindowStartNs = 0L
@@ -139,19 +184,22 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
     private val csvSecFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
+    private val gpsTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
     private var lastFormattedSec = -1L
     private var cachedSecString = ""
 
     private val _uiState = MutableStateFlow(
         TelemetryUiState(
+            hasGyroscope = gyroscope != null,
             maxSupportedHz = maxSupportedHz,
+            gyroMaxSupportedHz = gyroMaxSupportedHz,
             dataFolderDisplay = getDefaultFolderDisplayPath()
         )
     )
     val uiState: StateFlow<TelemetryUiState> = _uiState.asStateFlow()
 
-    private fun computeMaxSupportedHz(): Int {
-        val minDelayUs = accelerometer?.minDelay ?: return 0
+    private fun computeMaxSupportedHz(sensor: Sensor?): Int {
+        val minDelayUs = sensor?.minDelay ?: return 0
         return if (minDelayUs > 0) (1_000_000 / minDelayUs) else 0
     }
 
@@ -173,7 +221,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private fun ensureSensorThread() {
         if (sensorThread == null || sensorThread?.isAlive == false) {
-            sensorThread = HandlerThread("Accel400HzThread").apply {
+            sensorThread = HandlerThread("AccelGyro400HzThread").apply {
                 priority = Thread.MAX_PRIORITY
                 start()
             }
@@ -181,31 +229,42 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         }
     }
 
+    private fun registerMotionSensors(samplingPeriodUs: Int) {
+        sensorManager.unregisterListener(this)
+        accelerometer?.let {
+            sensorManager.registerListener(this, it, samplingPeriodUs, 0, sensorHandler)
+        }
+        gyroscope?.let {
+            sensorManager.registerListener(this, it, samplingPeriodUs, 0, sensorHandler)
+        }
+    }
+
     @SuppressLint("MissingPermission")
+    private fun requestGpsUpdates(minTimeMs: Long) {
+        try {
+            if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.removeUpdates(this)
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    minTimeMs,
+                    0f,
+                    this,
+                    sensorThread!!.looper
+                )
+            }
+        } catch (_: Exception) {
+            // GPS 비활성 또는 권한 미허용 시 가속도·자이로 측정은 계속 진행
+        }
+    }
+
     fun startMonitoring() {
         if (accelerometer == null) return
         if (isRecording.get()) return
         if (!isMonitoring.compareAndSet(false, true)) return
 
         ensureSensorThread()
-        sensorManager.unregisterListener(this)
-        sensorManager.registerListener(
-            this,
-            accelerometer,
-            PREVIEW_PERIOD_US,
-            0,
-            sensorHandler
-        )
-
-        if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            locationManager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER,
-                1000L,
-                0f,
-                this,
-                sensorThread!!.looper
-            )
-        }
+        registerMotionSensors(PREVIEW_PERIOD_US)
+        requestGpsUpdates(1000L)
     }
 
     fun stopMonitoring() {
@@ -213,20 +272,27 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         if (!isMonitoring.compareAndSet(true, false)) return
 
         sensorManager.unregisterListener(this)
-        locationManager.removeUpdates(this)
+        try {
+            locationManager.removeUpdates(this)
+        } catch (_: Exception) {
+        }
         sensorThread?.quitSafely()
         sensorThread = null
         sensorHandler = null
     }
 
     /**
-     * 현재 상태의 가속도(X, Y, Z) 값을 0으로 맞추는 영점 리셋
-     * 대기 상태일 때는 표시되는 속도·샘플 수·승차감 지수도 함께 초기화
+     * 현재 상태의 가속도(X, Y, Z) 및 자이로 바이어스(Roll, Pitch, Yaw)를 0으로 설정
+     * 대기 상태일 때는 표시되는 속도·위치·샘플 수·승차감 지수도 함께 초기화
      */
     fun resetCurrentToZero() {
         zeroOffsetX = latestRawAx
         zeroOffsetY = latestRawAy
         zeroOffsetZ = latestRawAz
+
+        gyroOffsetX = latestRawGx
+        gyroOffsetY = latestRawGy
+        gyroOffsetZ = latestRawGz
 
         if (!isRecording.get()) {
             latestGps = GpsSnapshot()
@@ -235,11 +301,21 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             currentActualHz = 0
             en12299Processor.reset()
             _uiState.value = _uiState.value.copy(
+                hasGpsFix = false,
                 speedKmh = 0f,
+                lat = 0.0,
+                lon = 0.0,
+                altitudeM = 0.0,
+                hasAltitude = false,
+                bearingDeg = -1f,
                 gpsAccuracyM = -1f,
+                gpsTimeText = "",
                 ax = 0f,
                 ay = 0f,
                 az = 0f,
+                gxDps = 0f,
+                gyDps = 0f,
+                gzDps = 0f,
                 isZeroed = true,
                 offsetX = zeroOffsetX,
                 offsetY = zeroOffsetY,
@@ -263,6 +339,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 ax = 0f,
                 ay = 0f,
                 az = 0f,
+                gxDps = 0f,
+                gyDps = 0f,
+                gzDps = 0f,
                 isZeroed = true,
                 offsetX = zeroOffsetX,
                 offsetY = zeroOffsetY,
@@ -273,21 +352,25 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private fun openCsvOutputStream(fileName: String): Pair<OutputStream, String> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/$SUB_FOLDER_NAME"
-                )
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                val stream = resolver.openOutputStream(uri)
-                if (stream != null) {
-                    return Pair(stream, "내장 메모리/Download/$SUB_FOLDER_NAME")
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                    put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_DOWNLOADS}/$SUB_FOLDER_NAME"
+                    )
                 }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    val stream = resolver.openOutputStream(uri)
+                    if (stream != null) {
+                        return Pair(stream, "내장 메모리/Download/$SUB_FOLDER_NAME")
+                    }
+                }
+            } catch (_: Exception) {
+                // MediaStore 오류 시 앱 전용 폴더로 폴백
             }
         }
 
@@ -298,7 +381,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         return Pair(FileOutputStream(outFile, false), outDir.absolutePath)
     }
 
-    @SuppressLint("MissingPermission")
     fun startRecording() {
         if (isRecording.get() || accelerometer == null) return
 
@@ -338,26 +420,8 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         }, "ComfortCsvWriterThread").apply { start() }
 
         ensureSensorThread()
-
-        sensorManager.unregisterListener(this)
-        sensorManager.registerListener(
-            this,
-            accelerometer,
-            SAMPLING_PERIOD_US,
-            0,
-            sensorHandler
-        )
-
-        if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            locationManager.removeUpdates(this)
-            locationManager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER,
-                500L,
-                0f,
-                this,
-                sensorThread!!.looper
-            )
-        }
+        registerMotionSensors(SAMPLING_PERIOD_US)
+        requestGpsUpdates(500L)
 
         _uiState.value = _uiState.value.copy(
             isRecording = true,
@@ -384,10 +448,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     fun stopRecording() {
         if (!isRecording.compareAndSet(true, false)) return
 
-        // 5초 미만이지만 1초 이상 측정 후 중지한 경우에도 최종 EN 12299 참고치 반영
         val finalSummary = en12299Processor.flushIfNoBlocksYet(minSamples = 200)
         if (finalSummary != null && _uiState.value.en12299Blocks == 0) {
-            enqueueComfortRow(finalSummary, System.currentTimeMillis(), latestGps.speedKmh)
+            enqueueComfortRow(finalSummary, System.currentTimeMillis(), latestGps)
             applyComfortSummaryToUi(finalSummary)
         }
 
@@ -403,14 +466,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         _uiState.value = _uiState.value.copy(isRecording = false)
 
         if (isMonitoring.get() && accelerometer != null) {
-            sensorManager.unregisterListener(this)
-            sensorManager.registerListener(
-                this,
-                accelerometer,
-                PREVIEW_PERIOD_US,
-                0,
-                sensorHandler
-            )
+            registerMotionSensors(PREVIEW_PERIOD_US)
         }
     }
 
@@ -434,12 +490,13 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         )
     }
 
-    private fun enqueueComfortRow(s: En12299BlockSummary, epochMs: Long, speedKmh: Float) {
+    private fun enqueueComfortRow(s: En12299BlockSummary, epochMs: Long, gps: GpsSnapshot) {
         val dt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(epochMs))
         val row = String.format(
             Locale.US,
-            "%d,%s,%.2f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%s",
-            s.blockIndex, dt, speedKmh,
+            "%d,%s,%.2f,%.7f,%.7f,%.2f,%.1f,%.1f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%s",
+            s.blockIndex, dt, gps.speedKmh,
+            gps.lat, gps.lon, gps.altitudeM, gps.bearingDeg, gps.accuracyM,
             s.ccX, s.ccY, s.ccZ,
             s.p95X, s.p95Y, s.p95Z,
             s.nmv5s, s.nmvCum, s.grade.labelEn
@@ -448,106 +505,151 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
-
-        val rawAx = event.values[0]
-        val rawAy = event.values[1]
-        val rawAz = event.values[2]
-        latestRawAx = rawAx
-        latestRawAy = rawAy
-        latestRawAz = rawAz
-
-        val ax = rawAx - zeroOffsetX
-        val ay = rawAy - zeroOffsetY
-        val az = rawAz - zeroOffsetZ
-
-        val sensorNs = event.timestamp
-        val epochMs = System.currentTimeMillis()
-        val gps = latestGps
-
-        if (isRecording.get()) {
-            // EN 12299 실시간 주파수 가중 필터(Wd, Wb) 및 5초 RMS/N_MV 처리
-            val (weighted, completedBlock) = en12299Processor.processSample(
-                rawAx.toDouble(),
-                rawAy.toDouble(),
-                rawAz.toDouble(),
-                sensorNs
-            )
-
-            if (completedBlock != null) {
-                enqueueComfortRow(completedBlock, epochMs, gps.speedKmh)
-                applyComfortSummaryToUi(completedBlock)
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> {
+                // 열차 좌표계 매핑: X(전후 Roll)=+devY, Y(좌우 Pitch)=-devX, Z(상하 Yaw)=+devZ
+                latestRawGx = event.values[1]
+                latestRawGy = -event.values[0]
+                latestRawGz = event.values[2]
+                return
             }
+            Sensor.TYPE_ACCELEROMETER -> {
+                // 열차 좌표계 매핑: X(전후)=+devY, Y(좌우)=-devX, Z(상하)=+devZ
+                val rawAx = event.values[1]
+                val rawAy = -event.values[0]
+                val rawAz = event.values[2]
+                latestRawAx = rawAx
+                latestRawAy = rawAy
+                latestRawAz = rawAz
 
-            val sec = epochMs / 1000L
-            if (sec != lastFormattedSec) {
-                lastFormattedSec = sec
-                cachedSecString = csvSecFormatter.format(Date(epochMs))
-            }
-            val millis = (epochMs % 1000L).toInt()
+                val ax = rawAx - zeroOffsetX
+                val ay = rawAy - zeroOffsetY
+                val az = rawAz - zeroOffsetZ
 
-            val line = StringBuilder(220)
-                .append(epochMs).append(',')
-                .append(cachedSecString).append('.')
-                .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
-                .append(sensorNs).append(',')
-                .append(ax).append(',')
-                .append(ay).append(',')
-                .append(az).append(',')
-                .append(rawAx).append(',')
-                .append(rawAy).append(',')
-                .append(rawAz).append(',')
-                .append(weighted.wx.toFloat()).append(',')
-                .append(weighted.wy.toFloat()).append(',')
-                .append(weighted.wz.toFloat()).append(',')
-                .append(gps.speedKmh).append(',')
-                .append(gps.speedMps).append(',')
-                .append(gps.lat).append(',')
-                .append(gps.lon).append(',')
-                .append(gps.accuracyM).append(',')
-                .append(gps.gpsTimeMs)
-                .toString()
+                val gxRads = latestRawGx - gyroOffsetX
+                val gyRads = latestRawGy - gyroOffsetY
+                val gzRads = latestRawGz - gyroOffsetZ
 
-            if (!logQueue.offer(line)) {
-                droppedSamples.incrementAndGet()
-            }
+                val gxDps = gxRads * RAD_TO_DEG
+                val gyDps = gyRads * RAD_TO_DEG
+                val gzDps = gzRads * RAD_TO_DEG
 
-            val count = totalSamples.incrementAndGet()
+                val sensorNs = event.timestamp
+                val epochMs = System.currentTimeMillis()
+                val gps = latestGps
 
-            if (hzWindowStartNs == 0L) {
-                hzWindowStartNs = sensorNs
-            }
-            hzWindowCount++
-            val elapsedNs = sensorNs - hzWindowStartNs
-            if (elapsedNs >= 1_000_000_000L) {
-                currentActualHz = (hzWindowCount * 1_000_000_000.0 / elapsedNs).toInt()
-                hzWindowStartNs = sensorNs
-                hzWindowCount = 0
-            }
+                if (isRecording.get()) {
+                    val (weighted, completedBlock) = en12299Processor.processSample(
+                        rawAx.toDouble(),
+                        rawAy.toDouble(),
+                        rawAz.toDouble(),
+                        sensorNs
+                    )
 
-            if (epochMs - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
-                lastUiUpdateMs = epochMs
-                _uiState.value = _uiState.value.copy(
-                    speedKmh = gps.speedKmh,
-                    gpsAccuracyM = gps.accuracyM,
-                    ax = ax,
-                    ay = ay,
-                    az = az,
-                    actualHz = currentActualHz,
-                    totalSamples = count,
-                    droppedSamples = droppedSamples.get()
-                )
-            }
-        } else {
-            if (epochMs - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
-                lastUiUpdateMs = epochMs
-                _uiState.value = _uiState.value.copy(
-                    speedKmh = gps.speedKmh,
-                    gpsAccuracyM = gps.accuracyM,
-                    ax = ax,
-                    ay = ay,
-                    az = az
-                )
+                    if (completedBlock != null) {
+                        enqueueComfortRow(completedBlock, epochMs, gps)
+                        applyComfortSummaryToUi(completedBlock)
+                    }
+
+                    val sec = epochMs / 1000L
+                    if (sec != lastFormattedSec) {
+                        lastFormattedSec = sec
+                        cachedSecString = csvSecFormatter.format(Date(epochMs))
+                    }
+                    val millis = (epochMs % 1000L).toInt()
+
+                    val line = StringBuilder(300)
+                        .append(epochMs).append(',')
+                        .append(cachedSecString).append('.')
+                        .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
+                        .append(sensorNs).append(',')
+                        .append(ax).append(',')
+                        .append(ay).append(',')
+                        .append(az).append(',')
+                        .append(rawAx).append(',')
+                        .append(rawAy).append(',')
+                        .append(rawAz).append(',')
+                        .append(weighted.wx.toFloat()).append(',')
+                        .append(weighted.wy.toFloat()).append(',')
+                        .append(weighted.wz.toFloat()).append(',')
+                        .append(gxRads).append(',')
+                        .append(gyRads).append(',')
+                        .append(gzRads).append(',')
+                        .append(gxDps).append(',')
+                        .append(gyDps).append(',')
+                        .append(gzDps).append(',')
+                        .append(gps.speedKmh).append(',')
+                        .append(gps.speedMps).append(',')
+                        .append(gps.lat).append(',')
+                        .append(gps.lon).append(',')
+                        .append(gps.altitudeM).append(',')
+                        .append(gps.bearingDeg).append(',')
+                        .append(gps.accuracyM).append(',')
+                        .append(gps.gpsTimeMs)
+                        .toString()
+
+                    if (!logQueue.offer(line)) {
+                        droppedSamples.incrementAndGet()
+                    }
+
+                    val count = totalSamples.incrementAndGet()
+
+                    if (hzWindowStartNs == 0L) {
+                        hzWindowStartNs = sensorNs
+                    }
+                    hzWindowCount++
+                    val elapsedNs = sensorNs - hzWindowStartNs
+                    if (elapsedNs >= 1_000_000_000L) {
+                        currentActualHz = (hzWindowCount * 1_000_000_000.0 / elapsedNs).toInt()
+                        hzWindowStartNs = sensorNs
+                        hzWindowCount = 0
+                    }
+
+                    if (epochMs - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
+                        lastUiUpdateMs = epochMs
+                        _uiState.value = _uiState.value.copy(
+                            hasGpsFix = gps.hasFix,
+                            speedKmh = gps.speedKmh,
+                            lat = gps.lat,
+                            lon = gps.lon,
+                            altitudeM = gps.altitudeM,
+                            hasAltitude = gps.hasAltitude,
+                            bearingDeg = gps.bearingDeg,
+                            gpsAccuracyM = gps.accuracyM,
+                            gpsTimeText = if (gps.gpsTimeMs > 0L) gpsTimeFormatter.format(Date(gps.gpsTimeMs)) else "",
+                            ax = ax,
+                            ay = ay,
+                            az = az,
+                            gxDps = gxDps,
+                            gyDps = gyDps,
+                            gzDps = gzDps,
+                            actualHz = currentActualHz,
+                            totalSamples = count,
+                            droppedSamples = droppedSamples.get()
+                        )
+                    }
+                } else {
+                    if (epochMs - lastUiUpdateMs >= UI_UPDATE_INTERVAL_MS) {
+                        lastUiUpdateMs = epochMs
+                        _uiState.value = _uiState.value.copy(
+                            hasGpsFix = gps.hasFix,
+                            speedKmh = gps.speedKmh,
+                            lat = gps.lat,
+                            lon = gps.lon,
+                            altitudeM = gps.altitudeM,
+                            hasAltitude = gps.hasAltitude,
+                            bearingDeg = gps.bearingDeg,
+                            gpsAccuracyM = gps.accuracyM,
+                            gpsTimeText = if (gps.gpsTimeMs > 0L) gpsTimeFormatter.format(Date(gps.gpsTimeMs)) else "",
+                            ax = ax,
+                            ay = ay,
+                            az = az,
+                            gxDps = gxDps,
+                            gyDps = gyDps,
+                            gzDps = gzDps
+                        )
+                    }
+                }
             }
         }
     }
@@ -555,10 +657,14 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     override fun onLocationChanged(location: Location) {
         val mps = if (location.hasSpeed()) location.speed else 0f
         latestGps = GpsSnapshot(
+            hasFix = true,
             speedMps = mps,
             speedKmh = mps * 3.6f,
             lat = location.latitude,
             lon = location.longitude,
+            altitudeM = if (location.hasAltitude()) location.altitude else 0.0,
+            hasAltitude = location.hasAltitude(),
+            bearingDeg = if (location.hasBearing()) location.bearing else -1f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else -1f,
             gpsTimeMs = location.time
         )
@@ -569,7 +675,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeRawLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
             writer.write(
-                "epoch_ms,datetime,sensor_ns,ax_mps2,ay_mps2,az_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,speed_kmh,speed_mps,lat,lon,gps_acc_m,gps_time_ms\n"
+                "epoch_ms,datetime,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
             )
             var linesSinceFlush = 0
             while (isRecording.get() || logQueue.isNotEmpty()) {
@@ -589,7 +695,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeComfortLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 16 * 1024).use { writer ->
             writer.write(
-                "block_idx,datetime,speed_kmh,cc_x_wd,cc_y_wd,cc_z_wb,p95_x_wd,p95_y_wd,p95_z_wb,nmv_5s,nmv_cum,grade\n"
+                "block_idx,datetime,speed_kmh,lat,lon,alt_m,bearing_deg,gps_acc_m,cc_x_wd,cc_y_wd,cc_z_wb,p95_x_wd,p95_y_wd,p95_z_wb,nmv_5s,nmv_cum,grade\n"
             )
             while (isRecording.get() || comfortLogQueue.isNotEmpty()) {
                 val line = comfortLogQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue

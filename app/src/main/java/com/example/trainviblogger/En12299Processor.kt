@@ -31,6 +31,9 @@ enum class En12299Grade(val labelKo: String, val labelEn: String) {
 
 /**
  * 1샘플 필터링 결과 (주파수 가중 가속도, m/s^2)
+ * - wx: X축(전후·종방향) Wd 가중
+ * - wy: Y축(좌우·횡방향) Wd 가중
+ * - wz: Z축(상하·수직방향) Wb 가중
  */
 data class WeightedSample(
     val wx: Double,
@@ -43,12 +46,12 @@ data class WeightedSample(
  */
 data class En12299BlockSummary(
     val blockIndex: Int,
-    val ccX: Double,       // 최근 5초 X축(좌우) Wd 가중 RMS (m/s^2)
-    val ccY: Double,       // 최근 5초 Y축(전후) Wd 가중 RMS (m/s^2)
+    val ccX: Double,       // 최근 5초 X축(전후) Wd 가중 RMS (m/s^2)
+    val ccY: Double,       // 최근 5초 Y축(좌우) Wd 가중 RMS (m/s^2)
     val ccZ: Double,       // 최근 5초 Z축(상하) Wb 가중 RMS (m/s^2)
-    val p95X: Double,      // 누적 X축 95백분위수 (m/s^2)
-    val p95Y: Double,      // 누적 Y축 95백분위수 (m/s^2)
-    val p95Z: Double,      // 누적 Z축 95백분위수 (m/s^2)
+    val p95X: Double,      // 누적 X축(전후) 95백분위수 (m/s^2)
+    val p95Y: Double,      // 누적 Y축(좌우) 95백분위수 (m/s^2)
+    val p95Z: Double,      // 누적 Z축(상하) 95백분위수 (m/s^2)
     val nmv5s: Double,     // 최근 5초 순간 승차감 지수
     val nmvCum: Double,    // 누적 EN 12299 평균 승차감 지수 (N_MV)
     val grade: En12299Grade
@@ -80,10 +83,6 @@ private class BiquadSection(
     }
 
     companion object {
-        /**
-         * 아날로그 전달함수 H(s) = (b2*s^2 + b1*s + b0) / (a2*s^2 + a1*s + a0) 를
-         * 쌍선형 변환(Bilinear / Tustin Transform)으로 디지털 바이쿼드 계수로 변환
-         */
         fun fromAnalog(
             b2: Double, b1: Double, b0: Double,
             a2: Double, a1: Double, a0: Double,
@@ -127,11 +126,10 @@ private class CascadedFilter(private val sections: List<BiquadSection>) {
 /**
  * EN 12299:2009 표준(간이법 Mean Comfort N_MV 및 연속 승차감 C_C) 실시간 처리기
  *
- * - 수평축(X 좌우, Y 전후): Wd 주파수 가중 필터
- *   (f1=0.4Hz, f2=100Hz, Q1=Q2=1/sqrt(2), f3=f4=2.0Hz, Q4=0.63)
- * - 수직축(Z 상하): Wb 주파수 가중 필터 (EN 12299 / ISO 2631-4)
- *   (f1=0.4Hz, f2=100Hz, Q1=Q2=1/sqrt(2), f3=f4=16Hz, Q4=0.55, f5=2.5Hz, Q5=0.90, f6=4.0Hz, Q6=0.95, K=0.4)
- * - 5초 단위 RMS 산출 → 각 축 95백분위수(P95) → N_MV = 6 * sqrt(aXP95^2 + aYP95^2 + aZP95^2)
+ * 열차 표준 좌표계:
+ * - X축 (전후·종방향): Wd 주파수 가중 필터
+ * - Y축 (좌우·횡방향): Wd 주파수 가중 필터
+ * - Z축 (상하·수직방향): Wb 주파수 가중 필터
  */
 class En12299Processor(samplingRateHz: Double = 400.0) {
 
@@ -146,20 +144,17 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
     private val filterY = createWdFilter(fs)
     private val filterZ = createWbFilter(fs)
 
-    // 첫 샘플 기준 DC 오프셋 제거(중력 가속도에 의한 필터 초기 과도응답 방지)
     private var hasBaseline = false
     private var baseX = 0.0
     private var baseY = 0.0
     private var baseZ = 0.0
 
-    // 현재 5초 블록 누적 변수
     private var blockStartNs = 0L
     private var sumSqX = 0.0
     private var sumSqY = 0.0
     private var sumSqZ = 0.0
     private var blockSampleCount = 0
 
-    // 완료된 5초 RMS 이력
     private val rmsXHistory = ArrayList<Double>(128)
     private val rmsYHistory = ArrayList<Double>(128)
     private val rmsZHistory = ArrayList<Double>(128)
@@ -186,11 +181,6 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
         lastSummary = null
     }
 
-    /**
-     * 원본 3축 가속도(m/s^2)와 센서 타임스탬프(ns)를 입력받아
-     * (1) 가중 가속도 샘플을 반환하고
-     * (2) 5초 블록이 완료될 때마다 EN 12299 승차감 요약을 함께 반환
-     */
     fun processSample(
         rawAx: Double,
         rawAy: Double,
@@ -224,10 +214,6 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
         return Pair(WeightedSample(wx, wy, wz), completedSummary)
     }
 
-    /**
-     * 측정 종료 시 아직 5초가 채 안 되었더라도 2초 이상 쌓인 마지막 구간이 있고
-     * 완료된 블록이 하나도 없는 경우(짧은 테스트 측정) 결과 산출 지원
-     */
     fun flushIfNoBlocksYet(minSamples: Int = 200): En12299BlockSummary? {
         if (rmsXHistory.isEmpty() && blockSampleCount >= minSamples) {
             return finalizeCurrentBlock()
@@ -288,14 +274,12 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
 
     private fun createBandLimitSections(fs: Double): List<BiquadSection> {
         val q = 1.0 / sqrt(2.0)
-        // High-pass f1 = 0.4 Hz
         val w1 = 2.0 * PI * 0.4
         val hh = BiquadSection.fromAnalog(
             b2 = 1.0, b1 = 0.0, b0 = 0.0,
             a2 = 1.0, a1 = w1 / q, a0 = w1 * w1,
             fs = fs
         )
-        // Low-pass f2 = 100 Hz (안전하게 Nyquist 미만으로 클램프 + 주파수 사전 왜곡 보정)
         val f2Safe = min(100.0, fs * 0.45)
         val f2Prewarped = (fs / PI) * tan(PI * f2Safe / fs)
         val w2 = 2.0 * PI * f2Prewarped
@@ -309,7 +293,6 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
 
     private fun createWdFilter(fs: Double): CascadedFilter {
         val sections = ArrayList(createBandLimitSections(fs))
-        // Acceleration-velocity transition: f3 = 2.0 Hz, f4 = 2.0 Hz, Q4 = 0.63
         val w3 = 2.0 * PI * 2.0
         val w4 = 2.0 * PI * 2.0
         val q4 = 0.63
@@ -324,7 +307,6 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
 
     private fun createWbFilter(fs: Double): CascadedFilter {
         val sections = ArrayList(createBandLimitSections(fs))
-        // Acceleration-velocity transition: f3 = 16 Hz, f4 = 16 Hz, Q4 = 0.55
         val w3 = 2.0 * PI * 16.0
         val w4 = 2.0 * PI * 16.0
         val q4 = 0.55
@@ -335,7 +317,6 @@ class En12299Processor(samplingRateHz: Double = 400.0) {
         )
         sections.add(ht)
 
-        // Upward step: f5 = 2.5 Hz, Q5 = 0.90, f6 = 4.0 Hz, Q6 = 0.95, K = 0.4
         val w5 = 2.0 * PI * 2.5
         val q5 = 0.90
         val w6 = 2.0 * PI * 4.0

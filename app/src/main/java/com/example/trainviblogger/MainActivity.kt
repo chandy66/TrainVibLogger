@@ -304,7 +304,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 Text(
                     text = String.format(
                         Locale.US,
-                        "95%% 분위수(P95): X=%.3f  Y=%.3f  Z=%.3f m/s²",
+                        "95% 분위수(P95): X=%.3f  Y=%.3f  Z=%.3f m/s²",
                         state.p95X, state.p95Y, state.p95Z
                     ),
                     style = MaterialTheme.typography.bodySmall,

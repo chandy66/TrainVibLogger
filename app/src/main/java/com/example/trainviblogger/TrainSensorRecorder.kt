@@ -197,18 +197,14 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             sensorHandler
         )
 
-        try {
-            if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    1000L,
-                    0f,
-                    this,
-                    sensorThread!!.looper
-                )
-            }
-        } catch (_: Exception) {
-            // GPS 비활성 또는 권한 미허용 시 무시
+        if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            locationManager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                1000L,
+                0f,
+                this,
+                sensorThread!!.looper
+            )
         }
     }
 
@@ -277,25 +273,21 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private fun openCsvOutputStream(fileName: String): Pair<OutputStream, String> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-                    put(
-                        MediaStore.Downloads.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_DOWNLOADS}/$SUB_FOLDER_NAME"
-                    )
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                put(
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOWNLOADS}/$SUB_FOLDER_NAME"
+                )
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                val stream = resolver.openOutputStream(uri)
+                if (stream != null) {
+                    return Pair(stream, "내장 메모리/Download/$SUB_FOLDER_NAME")
                 }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    val stream = resolver.openOutputStream(uri)
-                    if (stream != null) {
-                        return Pair(stream, "내장 메모리/Download/$SUB_FOLDER_NAME")
-                    }
-                }
-            } catch (_: Exception) {
-                // MediaStore 오류 시 앱 전용 폴더로 자동 폴백
             }
         }
 
@@ -356,19 +348,15 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             sensorHandler
         )
 
-        try {
-            if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.removeUpdates(this)
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    500L,
-                    0f,
-                    this,
-                    sensorThread!!.looper
-                )
-            }
-        } catch (_: Exception) {
-            // GPS 오류 시 가속도 측정은 계속 진행
+        if (hasLocationPermission() && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            locationManager.removeUpdates(this)
+            locationManager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                500L,
+                0f,
+                this,
+                sensorThread!!.looper
+            )
         }
 
         _uiState.value = _uiState.value.copy(

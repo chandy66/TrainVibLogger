@@ -211,8 +211,7 @@ fun MeasurementDirectionCard(ax: Float, ay: Float, az: Float) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "◀ +Y
-좌측",
+                    text = "◀ +Y\n좌측",
                     color = axisYColor,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
@@ -333,8 +332,7 @@ fun MeasurementDirectionCard(ax: Float, ay: Float, az: Float) {
                 }
 
                 Text(
-                    text = "-Y ▶
-우측",
+                    text = "-Y ▶\n우측",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium,
                     textAlign = TextAlign.Center,

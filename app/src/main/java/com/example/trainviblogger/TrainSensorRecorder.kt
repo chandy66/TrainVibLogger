@@ -204,11 +204,13 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var hzWindowCount = 0
     private var currentActualHz = 0
 
-    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
-    private val csvSecFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
+    // CSV 날짜/시각 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
+    private val csvDateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+    private val csvTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
     private val gpsTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
     private var lastFormattedSec = -1L
-    private var cachedSecString = ""
+    private var cachedDateString = ""
+    private var cachedTimeString = ""
 
     private val _uiState = MutableStateFlow(
         TelemetryUiState(
@@ -466,6 +468,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         hzWindowCount = 0
         currentActualHz = 0
         lastUiUpdateMs = 0L
+        lastFormattedSec = -1L
         en12299Processor.reset()
 
         val nowMs = System.currentTimeMillis()
@@ -565,11 +568,13 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     }
 
     private fun enqueueComfortRow(s: En12299BlockSummary, epochMs: Long, gps: GpsSnapshot) {
-        val dt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(epochMs))
+        val nowDate = Date(epochMs)
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(nowDate)
+        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(nowDate)
         val row = String.format(
             Locale.US,
-            "%d,%s,%.2f,%.7f,%.7f,%.2f,%.1f,%.1f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%s",
-            s.blockIndex, dt, gps.speedKmh,
+            "%d,%s,%s,%.2f,%.7f,%.7f,%.2f,%.1f,%.1f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%s",
+            s.blockIndex, dateStr, timeStr, gps.speedKmh,
             gps.lat, gps.lon, gps.altitudeM, gps.bearingDeg, gps.accuracyM,
             s.ccX, s.ccY, s.ccZ,
             s.p95X, s.p95Y, s.p95Z,
@@ -661,15 +666,16 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                     val sec = epochMs / 1000L
                     if (sec != lastFormattedSec) {
                         lastFormattedSec = sec
-                        cachedSecString = csvSecFormatter.format(Date(epochMs))
+                        val nowDate = Date(epochMs)
+                        cachedDateString = csvDateFormatter.format(nowDate)
+                        cachedTimeString = csvTimeFormatter.format(nowDate)
                     }
                     val millis = (epochMs % 1000L).toInt()
 
-                    val line = StringBuilder(340)
-                        .append(epochMs).append(',')
-                        .append(cachedSecString).append('.')
+                    val line = StringBuilder(320)
+                        .append(cachedDateString).append(',')
+                        .append(cachedTimeString).append('.')
                         .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
-                        .append(sensorNs).append(',')
                         .append(ax).append(',')
                         .append(ay).append(',')
                         .append(az).append(',')
@@ -785,7 +791,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeRawLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
             writer.write(
-                "epoch_ms,datetime,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
+                "date,time,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
             )
             var linesSinceFlush = 0
             while (isRecording.get() || logQueue.isNotEmpty()) {
@@ -805,7 +811,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeComfortLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 16 * 1024).use { writer ->
             writer.write(
-                "block_idx,datetime,speed_kmh,lat,lon,alt_m,bearing_deg,gps_acc_m,cc_x_wd,cc_y_wd,cc_z_wb,p95_x_wd,p95_y_wd,p95_z_wb,nmv_5s,nmv_cum,grade\n"
+                "block_idx,date,time,speed_kmh,lat,lon,alt_m,bearing_deg,gps_acc_m,cc_x_wd,cc_y_wd,cc_z_wb,p95_x_wd,p95_y_wd,p95_z_wb,nmv_5s,nmv_cum,grade\n"
             )
             while (isRecording.get() || comfortLogQueue.isNotEmpty()) {
                 val line = comfortLogQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue

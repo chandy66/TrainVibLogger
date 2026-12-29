@@ -245,7 +245,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                     )
                 } else {
                     Text(
-                        text = "측정 대기 중 (200Hz · 가속도/자이로/GPS · EN 12299)",
+                        text = "측정 대기 중 (400Hz · 가속도/자이로/GPS · EN 12299)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -283,7 +283,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 )
             ) {
                 Text(
-                    text = if (state.isRecording) "측정 중지 · 저장" else "200Hz 측정 시작",
+                    text = if (state.isRecording) "측정 중지 · 저장" else "400Hz 측정 시작",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -412,7 +412,13 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
             }
         }
 
-        // 5. [3순위] EN 12299 승차감 지수 (N_MV) 카드
+        // 5. [3순위] EN 12299 5초 승차감 지수 카드
+        val grade5s = if (state.en12299Blocks > 0) {
+            En12299Grade.fromNmv(state.nmv5s)
+        } else {
+            En12299Grade.WAITING
+        }
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -431,20 +437,20 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "EN 12299 승차감 지수 (N_MV)",
+                        text = "EN 12299 승차감 지수 (5초 N_MV)",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Box(
                         modifier = Modifier
                             .background(
-                                color = gradeBadgeColor(state.comfortGrade),
+                                color = gradeBadgeColor(grade5s),
                                 shape = RoundedCornerShape(12.dp)
                             )
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = state.comfortGrade.labelKo,
+                            text = grade5s.labelKo,
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
@@ -459,7 +465,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 ) {
                     Text(
                         text = if (state.en12299Blocks > 0)
-                            String.format(Locale.US, "%.2f", state.nmvCum)
+                            String.format(Locale.US, "%.2f", state.nmv5s)
                         else
                             "--",
                         fontSize = 42.sp,
@@ -468,11 +474,11 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = if (state.en12299Blocks > 0)
-                                String.format(Locale.US, "최근 5초 N_MV: %.2f", state.nmv5s)
+                                String.format(Locale.US, "누적 N_MV (P95): %.2f", state.nmvCum)
                             else if (state.isRecording)
                                 "첫 5초 블록 수집 중..."
                             else
-                                "측정 시작 시 5초마다 산출",
+                                "측정 시작 시 5초마다 갱신",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -494,7 +500,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 Text(
                     text = String.format(
                         Locale.US,
-                        "5초 연속승차감(CC): X(전후)=%.3f  Y(좌우)=%.3f  Z(상하)=%.3f",
+                        "5초 연속승차감(CC): X(전후)=%.3f  Y(좌우)=%.3f  Z(상하)=%.3f m/s²",
                         state.ccX, state.ccY, state.ccZ
                     ),
                     style = MaterialTheme.typography.bodySmall
@@ -502,7 +508,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                 Text(
                     text = String.format(
                         Locale.US,
-                        "95%% 분위수(P95): X=%.3f  Y=%.3f  Z=%.3f m/s²",
+                        "누적 95%% 분위수(P95): X=%.3f  Y=%.3f  Z=%.3f m/s²",
                         state.p95X, state.p95Y, state.p95Z
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -592,7 +598,7 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
 
                 if (state.savedFileName.isNotEmpty()) {
                     Text(
-                        text = "원본 200Hz 파일: ${state.savedFileName}",
+                        text = "원본 400Hz 파일: ${state.savedFileName}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold
                     )

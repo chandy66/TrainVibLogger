@@ -112,8 +112,8 @@ data class TelemetryUiState(
 class TrainSensorRecorder(private val context: Context) : SensorEventListener, LocationListener {
 
     companion object {
-        private const val TARGET_HZ = 200
-        private const val SAMPLING_PERIOD_US = 1_000_000 / TARGET_HZ // 5000 us
+        private const val TARGET_HZ = 400
+        private const val SAMPLING_PERIOD_US = 1_000_000 / TARGET_HZ // 2500 us
         private const val PREVIEW_PERIOD_US = 20_000                 // 대기 시 50Hz 미리보기
         private const val UI_UPDATE_INTERVAL_MS = 100L               // UI는 10Hz로 갱신
         private const val QUEUE_CAPACITY = 50_000
@@ -204,7 +204,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var hzWindowCount = 0
     private var currentActualHz = 0
 
-    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 200Hz 성능 유지)
+    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
     private val csvSecFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
     private val gpsTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
     private var lastFormattedSec = -1L
@@ -243,7 +243,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private fun ensureSensorThread() {
         if (sensorThread == null || sensorThread?.isAlive == false) {
-            sensorThread = HandlerThread("AccelGyro200HzThread").apply {
+            sensorThread = HandlerThread("AccelGyro400HzThread").apply {
                 priority = Thread.MAX_PRIORITY
                 start()
             }
@@ -471,7 +471,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         val nowMs = System.currentTimeMillis()
         val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val displayStartTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(nowMs))
-        val rawFileName = "train_200hz_$fileTimestamp.csv"
+        val rawFileName = "train_400hz_$fileTimestamp.csv"
         val comfortFileName = "train_en12299_$fileTimestamp.csv"
 
         val (rawStream, folderDisplay) = openCsvOutputStream(rawFileName)
@@ -793,7 +793,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                 writer.write(line)
                 writer.newLine()
                 linesSinceFlush++
-                if (linesSinceFlush >= 200) {
+                if (linesSinceFlush >= 400) {
                     writer.flush()
                     linesSinceFlush = 0
                 }

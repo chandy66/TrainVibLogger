@@ -89,6 +89,7 @@ data class TelemetryUiState(
     val recordingStartMs: Long = 0L,
     val dataFolderDisplay: String = "",
     val savedFileName: String = "",
+    val savedSlimFileName: String = "",
     val savedComfortFileName: String = "",
     // EN 12299 승차감 지표
     val en12299Blocks: Int = 0,
@@ -141,7 +142,9 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     private val isMonitoring = AtomicBoolean(false)
     private val isRecording = AtomicBoolean(false)
-    private val logQueue = ArrayBlockingQueue<String>(QUEUE_CAPACITY)
+    private data class RawSampleLines(val fullLine: String, val slimLine: String)
+
+    private val logQueue = ArrayBlockingQueue<RawSampleLines>(QUEUE_CAPACITY)
     private val comfortLogQueue = ArrayBlockingQueue<String>(COMFORT_QUEUE_CAPACITY)
     private val totalSamples = AtomicLong(0L)
     private val droppedSamples = AtomicLong(0L)
@@ -474,9 +477,11 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val displayStartTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date(nowMs))
         val rawFileName = "train_400hz_$fileTimestamp.csv"
+        val slimFileName = "train_400hz_slim_$fileTimestamp.csv"
         val comfortFileName = "train_en12299_$fileTimestamp.csv"
 
         val (rawStream, folderDisplay) = openCsvOutputStream(rawFileName)
+        val (slimStream, _) = openCsvOutputStream(slimFileName)
         val (comfortStream, _) = openCsvOutputStream(comfortFileName)
 
         isRecording.set(true)
@@ -488,7 +493,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         ).apply { acquire(4 * 60 * 60 * 1000L) }
 
         writerThread = Thread({
-            writeRawLoop(rawStream)
+            writeRawLoop(rawStream, slimStream)
         }, "CsvWriterThread").apply { start() }
 
         comfortWriterThread = Thread({
@@ -505,6 +510,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
             recordingStartMs = nowMs,
             dataFolderDisplay = folderDisplay,
             savedFileName = rawFileName,
+            savedSlimFileName = slimFileName,
             savedComfortFileName = comfortFileName,
             totalSamples = 0L,
             droppedSamples = 0L,
@@ -670,12 +676,15 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                         cachedTimeString = csvTimeFormatter.format(nowDate)
                     }
                     val millis = (epochMs % 1000L).toInt()
+                    val timeStr = StringBuilder(12)
+                        .append(cachedTimeString).append('.')
+                        .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis)
+                        .toString()
 
-                    val line = StringBuilder(350)
+                    val fullLine = StringBuilder(350)
                         .append(epochMs).append(',')
                         .append(cachedDateString).append(',')
-                        .append(cachedTimeString).append('.')
-                        .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
+                        .append(timeStr).append(',')
                         .append(sensorNs).append(',')
                         .append(ax).append(',')
                         .append(ay).append(',')
@@ -705,7 +714,16 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                         .append(gps.gpsTimeMs)
                         .toString()
 
-                    if (!logQueue.offer(line)) {
+                    val slimLine = StringBuilder(96)
+                        .append(timeStr).append(',')
+                        .append(sensorNs).append(',')
+                        .append(ax).append(',')
+                        .append(ay).append(',')
+                        .append(az).append(',')
+                        .append(gps.speedKmh)
+                        .toString()
+
+                    if (!logQueue.offer(RawSampleLines(fullLine, slimLine))) {
                         droppedSamples.incrementAndGet()
                     }
 
@@ -789,23 +807,32 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun writeRawLoop(outputStream: OutputStream) {
-        BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
-            writer.write(
-                "epoch_ms,date,time,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
-            )
-            var linesSinceFlush = 0
-            while (isRecording.get() || logQueue.isNotEmpty()) {
-                val line = logQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                writer.write(line)
-                writer.newLine()
-                linesSinceFlush++
-                if (linesSinceFlush >= 400) {
-                    writer.flush()
-                    linesSinceFlush = 0
+    private fun writeRawLoop(rawStream: OutputStream, slimStream: OutputStream) {
+        BufferedWriter(OutputStreamWriter(rawStream, Charsets.UTF_8), 64 * 1024).use { rawWriter ->
+            BufferedWriter(OutputStreamWriter(slimStream, Charsets.UTF_8), 32 * 1024).use { slimWriter ->
+                rawWriter.write(
+                    "epoch_ms,date,time,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
+                )
+                slimWriter.write(
+                    "time,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,speed_kmh\n"
+                )
+                var linesSinceFlush = 0
+                while (isRecording.get() || logQueue.isNotEmpty()) {
+                    val sample = logQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                    rawWriter.write(sample.fullLine)
+                    rawWriter.newLine()
+                    slimWriter.write(sample.slimLine)
+                    slimWriter.newLine()
+                    linesSinceFlush++
+                    if (linesSinceFlush >= 400) {
+                        rawWriter.flush()
+                        slimWriter.flush()
+                        linesSinceFlush = 0
+                    }
                 }
+                rawWriter.flush()
+                slimWriter.flush()
             }
-            writer.flush()
         }
     }
 

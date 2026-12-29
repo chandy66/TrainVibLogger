@@ -603,6 +603,13 @@ fun TrainLoggerScreen(recorder: TrainSensorRecorder) {
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                if (state.savedSlimFileName.isNotEmpty()) {
+                    Text(
+                        text = "경량 400Hz 파일: ${state.savedSlimFileName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 if (state.savedComfortFileName.isNotEmpty()) {
                     Text(
                         text = "EN 12299 요약 파일: ${state.savedComfortFileName}",

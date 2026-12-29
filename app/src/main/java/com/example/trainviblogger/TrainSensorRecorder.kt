@@ -204,7 +204,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private var hzWindowCount = 0
     private var currentActualHz = 0
 
-    // CSV 날짜/시각 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
+    // CSV 타임스탬프 캐싱 (초당 1회만 문자열 포맷하여 400Hz 성능 유지)
     private val csvDateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
     private val csvTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
     private val gpsTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
@@ -468,7 +468,6 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
         hzWindowCount = 0
         currentActualHz = 0
         lastUiUpdateMs = 0L
-        lastFormattedSec = -1L
         en12299Processor.reset()
 
         val nowMs = System.currentTimeMillis()
@@ -672,10 +671,12 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
                     }
                     val millis = (epochMs % 1000L).toInt()
 
-                    val line = StringBuilder(320)
+                    val line = StringBuilder(350)
+                        .append(epochMs).append(',')
                         .append(cachedDateString).append(',')
                         .append(cachedTimeString).append('.')
                         .append(if (millis < 10) "00" else if (millis < 100) "0" else "").append(millis).append(',')
+                        .append(sensorNs).append(',')
                         .append(ax).append(',')
                         .append(ay).append(',')
                         .append(az).append(',')
@@ -791,7 +792,7 @@ class TrainSensorRecorder(private val context: Context) : SensorEventListener, L
     private fun writeRawLoop(outputStream: OutputStream) {
         BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 64 * 1024).use { writer ->
             writer.write(
-                "date,time,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
+                "epoch_ms,date,time,sensor_ns,ax_x_long_mps2,ay_y_lat_mps2,az_z_vert_mps2,raw_ax_mps2,raw_ay_mps2,raw_az_mps2,wx_wd_mps2,wy_wd_mps2,wz_wb_mps2,gx_roll_rads,gy_pitch_rads,gz_yaw_rads,raw_gx_rads,raw_gy_rads,raw_gz_rads,gx_roll_dps,gy_pitch_dps,gz_yaw_dps,speed_kmh,speed_mps,lat,lon,alt_m,bearing_deg,gps_acc_m,gps_time_ms\n"
             )
             var linesSinceFlush = 0
             while (isRecording.get() || logQueue.isNotEmpty()) {
